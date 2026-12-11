@@ -104,7 +104,7 @@ fun EcoFarmWorldScreen(
             exit = fadeOut() + slideOutVertically { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 104.dp, start = 20.dp, end = 20.dp)
+                .padding(bottom = 84.dp, start = 20.dp, end = 20.dp)
         ) {
             val msg = uiState.feedbackMessage.orEmpty()
             val bg = if (uiState.feedbackIsWarning) SoftPestRose else SoftSage

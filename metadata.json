@@ -1,0 +1,6 @@
+{
+  "name": "مزرعتي",
+  "description": "لعبة الزراعة البيئية والزراعة التشاركية - Eco-Farming & Companion Planting",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

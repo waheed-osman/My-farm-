@@ -1,11 +1,24 @@
-<div align="center">
+# مزرعتي — Eco-Farming & Companion Planting (Android APK)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+تطبيق أندرويد أصيل (Kotlin + Jetpack Compose) بواجهة عربية كاملة (`RTL`) مخصصة لشاشات الهواتف العمودية.
 
-  <h1>Built with AI Studio</h2>
+## المزايا (المرحلة الأولى - MVP)
+- **شبكة مزرعة 4×4 تفاعلية**: تعرض خصوبة التربة، الرطوبة، مرحلة النمو، توهج التآزر الأخضر، وتحذيرات الآفات.
+- **الزراعة التشاركية (Companion Planting)**:
+  - **طماطم**: ري متوسط، تستهلك `-10%` خصوبة عند الحصاد.
+  - **ريحان**: يحمي الأحواض المجاورة (أعلى/أسفل/يمين/يسار) من الآفات ويزيد إنتاجها `+20%`.
+  - **فول**: يعيد `+15%` خصوبة لحوضه والأحواض المجاورة بعد الحصاد.
+  - **ذرة**: ربح مرتفع واستهلاك ماء عالٍ، وتجذب الآفات إذا لم تُزرع بجانب الريحان.
+- **حفظ تلقائي محلي**: باستخدام `DataStore` وإمكانية إعادة تعيين المزرعة من الإعدادات.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## البناء التلقائي لملف APK عبر GitHub Actions
+تم إعداد ملف العمل `.github/workflows/android-apk.yml` للبناء التلقائي عند الرفع إلى GitHub:
+1. ارفع المشروع إلى GitHub (أو عبر زر Push to GitHub في AI Studio).
+2. افتح تبويب **Actions** في المستودع واختر **Build Android APK** (أو ارفع أي تعديل إلى `main`).
+3. بعد اكتمال البناء، ستجد ملف `EcoFarm-Arabic-debug-apk` جاهزاً للتحميل من قسم **Artifacts**.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+### البناء محلياً
+```bash
+./gradlew :app:assembleDebug
+```
+يظهر ملف الـ APK في: `app/build/outputs/apk/debug/app-debug.apk`

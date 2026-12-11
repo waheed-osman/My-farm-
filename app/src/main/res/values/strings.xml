@@ -1,28 +1,14 @@
 <resources>
     <string name="app_name">مزرعتي</string>
-    <string name="farm_subtitle">الزراعة البيئية والتشاركية</string>
-    <string name="day_label">اليوم %1$d</string>
-    <string name="next_day">اليوم التالي</string>
-    <string name="coins_label">العملات</string>
-    <string name="water_label">المياه</string>
-    <string name="tool_plant">زراعة</string>
-    <string name="tool_water">سقي</string>
-    <string name="tool_harvest">حصاد</string>
-    <string name="tool_info">التربة</string>
-    <string name="settings_title">إعدادات المزرعة</string>
+    <string name="barn_label">المخزن</string>
+    <string name="shop_tab">بناء / شراء</string>
+    <string name="animals_tab">الحيوانات</string>
+    <string name="barn_tab">المخزن</string>
+    <string name="expand_tab">توسيع الأرض</string>
     <string name="reset_farm">إعادة تعيين المزرعة</string>
-    <string name="reset_farm_desc">ابدأ مزرعة جديدة من اليوم الأول برصيد ١٢٠ عملة</string>
-    <string name="reset_confirm_title">تأكيد إعادة التعيين</string>
-    <string name="reset_confirm_msg">هل أنت متأكد من مسح التقدم الحالي والبدء من جديد؟</string>
+    <string name="reset_confirm_title">تأكيد إعادة البدء</string>
+    <string name="reset_confirm_msg">هل تريد بدء مزرعة جديدة من البداية؟</string>
     <string name="confirm">تأكيد</string>
     <string name="cancel">إلغاء</string>
     <string name="close">إغلاق</string>
-    <string name="companion_guide_title">دليل الزراعة التشاركية</string>
-    <string name="soil_fertility">خصوبة التربة</string>
-    <string name="soil_moisture">الرطوبة</string>
-    <string name="growth_progress">تقدم النمو</string>
-    <string name="ready_to_harvest">جاهز للحصاد!</string>
-    <string name="empty_plot">تربة جاهزة للزراعة</string>
-    <string name="synergies_title">التأثيرات المتبادلة مع الجيران</string>
-    <string name="no_synergies">لا توجد تأثيرات جوار حالياً — ازرع الريحان أو الفول بجوار المحاصيل!</string>
 </resources>

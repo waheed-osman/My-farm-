@@ -1,104 +1,109 @@
 package com.example.game
 
-import androidx.annotation.DrawableRes
 import com.squareup.moshi.JsonClass
 
-/**
- * Core identifiers for starter crops. Easily extensible in Phase 2/3 (e.g., Hybrid Lab).
- */
 enum class CropId {
-    TOMATO,
-    BASIL,
-    BEANS,
-    CORN
+    WHEAT,
+    CORN,
+    CARROT,
+    TOMATO
 }
 
-enum class FarmActionTool {
-    PLANT,
-    WATER,
-    HARVEST,
-    SOIL_INFO
+enum class AnimalType {
+    CHICKEN,
+    COW,
+    SHEEP
 }
 
-enum class PestRiskLevel {
+enum class ProductId {
+    EGG,
+    MILK,
+    WOOL
+}
+
+enum class BottomTab {
     NONE,
-    WARNING,
-    INFESTED
-}
-
-/**
- * Future Phase 2 placeholder enum for Weather integration.
- */
-enum class WeatherType {
-    SUNNY,
-    RAINY,
-    BREEZY
+    SHOP,
+    ANIMALS,
+    BARN,
+    EXPAND
 }
 
 data class CropDefinition(
     val id: CropId,
     val arabicName: String,
-    val shortTraitArabic: String,
-    val companionTipArabic: String,
     val seedCost: Int,
-    val baseSellPrice: Int,
-    val growthDays: Int,
-    val waterNeedPerDay: Int,
-    val soilFertilityDeltaOnHarvest: Int,
-    val protectsNeighborsFromPests: Boolean = false,
-    val neighborYieldBonusPercent: Int = 0,
-    val restoresAdjacentFertilityOnHarvest: Int = 0,
-    val attractsPestsWithoutBasil: Boolean = false,
-    @DrawableRes val imageRes: Int
+    val sellPrice: Int,
+    val growthDurationSec: Int,
+    val xpReward: Int
+)
+
+data class AnimalDefinition(
+    val type: AnimalType,
+    val arabicName: String,
+    val costCoins: Int,
+    val feedCropId: CropId,
+    val productId: ProductId,
+    val productArabicName: String,
+    val productionDurationSec: Int,
+    val productSellPrice: Int,
+    val xpReward: Int
 )
 
 @JsonClass(generateAdapter = true)
 data class SoilPlot(
-    val index: Int,
-    val fertility: Int = 80,
-    val moisture: Int = 65,
+    val id: Int,
+    val row: Int,
+    val col: Int,
+    val isUnlocked: Boolean,
+    val unlockCost: Int = 40,
     val plantedCropId: CropId? = null,
-    val growthProgress: Int = 0,
-    val hasPests: Boolean = false
-)
-
-data class NeighborSynergyStatus(
-    val hasPositiveSynergy: Boolean,
-    val isPestProtected: Boolean,
-    val yieldMultiplier: Float,
-    val soilMultiplier: Float,
-    val pestRiskLevel: PestRiskLevel,
-    val activeBuffsArabic: List<String>,
-    val activeDebuffsArabic: List<String>
+    val elapsedGrowthSec: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
-data class DaySummary(
-    val dayNumber: Int,
-    val cropsGrownCount: Int,
-    val newlyReadyCount: Int,
-    val pestOutbreakCount: Int,
-    val dryWarningCount: Int,
-    val waterRefilled: Int
+data class FarmAnimal(
+    val id: String,
+    val type: AnimalType,
+    val isFed: Boolean = false,
+    val elapsedProductionSec: Int = 0,
+    val posX: Float = 0.5f, // normalized 0..1 inside its fenced enclosure
+    val posY: Float = 0.5f,
+    val facingRight: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
-data class FarmGameState(
-    val day: Int = 1,
-    val coins: Int = 120,
-    val waterSupply: Int = 100,
-    val maxWaterSupply: Int = 100,
-    val selectedTool: FarmActionTool = FarmActionTool.PLANT,
-    val selectedSeed: CropId = CropId.TOMATO,
+data class BarnInventory(
+    val crops: Map<CropId, Int> = emptyMap(),
+    val products: Map<ProductId, Int> = emptyMap()
+) {
+    fun cropCount(id: CropId): Int = crops[id] ?: 0
+    fun productCount(id: ProductId): Int = products[id] ?: 0
+    fun totalItems(): Int = crops.values.sum() + products.values.sum()
+}
+
+@JsonClass(generateAdapter = true)
+data class FarmWorldState(
+    val coins: Int = 90,
+    val xp: Int = 0,
+    val level: Int = 1,
     val plots: List<SoilPlot> = emptyList(),
+    val animals: List<FarmAnimal> = emptyList(),
+    val barn: BarnInventory = BarnInventory(
+        crops = mapOf(CropId.WHEAT to 4, CropId.CORN to 1)
+    ),
+    val isMuted: Boolean = false,
+    val expandMode: Boolean = false,
     val totalHarvested: Int = 0,
-    val weatherType: WeatherType = WeatherType.SUNNY,
-    val lastDaySummary: DaySummary? = null
+    val lastSavedEpochMs: Long = 0L
 )
 
-data class FarmActionOutcome(
-    val newState: FarmGameState,
-    val feedbackArabic: String,
+data class WorldActionOutcome(
+    val newState: FarmWorldState,
+    val feedbackArabic: String = "",
     val isWarning: Boolean = false,
-    val openDetailPlotIndex: Int? = null
+    val openSeedPickerPlotId: Int? = null,
+    val floatingText: String? = null,
+    val floatingPlotId: Int? = null,
+    val floatingAnimalId: String? = null
 )

@@ -11,29 +11,36 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.farmDataStore: DataStore<Preferences> by preferencesDataStore(name = "eco_farm_state")
+private val Context.farmWorldDataStore: DataStore<Preferences> by preferencesDataStore(name = "hay_farm_world_v2")
 
-/**
- * Persists the full farm state locally as JSON in DataStore (Android equivalent of localStorage).
- */
 class FarmRepository(private val context: Context) {
 
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
         .build()
 
-    private val stateAdapter = moshi.adapter(FarmGameState::class.java)
-    private val stateKey = stringPreferencesKey("farm_game_state_json")
+    private val stateAdapter = moshi.adapter(FarmWorldState::class.java)
+    private val stateKey = stringPreferencesKey("farm_world_state_json")
 
-    suspend fun loadGameState(): FarmGameState {
+    suspend fun loadWorldState(): FarmWorldState {
         return try {
-            val json = context.farmDataStore.data.map { prefs -> prefs[stateKey] }.first()
+            val json = context.farmWorldDataStore.data.map { prefs -> prefs[stateKey] }.first()
             if (json.isNullOrBlank()) {
                 GameLogic.createInitialState()
             } else {
                 val parsed = stateAdapter.fromJson(json)
-                if (parsed != null && parsed.plots.size == GameLogic.TOTAL_PLOTS) {
-                    parsed
+                if (parsed != null && parsed.plots.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    val elapsedSec = if (parsed.lastSavedEpochMs > 0L && now > parsed.lastSavedEpochMs) {
+                        ((now - parsed.lastSavedEpochMs) / 1000L).toInt().coerceIn(0, 3600)
+                    } else {
+                        0
+                    }
+                    GameLogic.advanceTimers(
+                        state = parsed.copy(lastSavedEpochMs = now),
+                        deltaSeconds = elapsedSec,
+                        wanderAnimals = false
+                    )
                 } else {
                     GameLogic.createInitialState()
                 }
@@ -43,20 +50,20 @@ class FarmRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveGameState(state: FarmGameState) {
+    suspend fun saveWorldState(state: FarmWorldState) {
         try {
-            val json = stateAdapter.toJson(state)
-            context.farmDataStore.edit { prefs ->
+            val stamped = state.copy(lastSavedEpochMs = System.currentTimeMillis())
+            val json = stateAdapter.toJson(stamped)
+            context.farmWorldDataStore.edit { prefs ->
                 prefs[stateKey] = json
             }
         } catch (_: Exception) {
-            // Avoid crashing gameplay loop on transient storage I/O issues
         }
     }
 
-    suspend fun resetGameState(): FarmGameState {
+    suspend fun resetWorldState(): FarmWorldState {
         val fresh = GameLogic.createInitialState()
-        saveGameState(fresh)
+        saveWorldState(fresh)
         return fresh
     }
 }

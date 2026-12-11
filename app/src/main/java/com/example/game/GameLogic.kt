@@ -1,366 +1,386 @@
 package com.example.game
 
-import kotlin.math.roundToInt
 import kotlin.random.Random
 
-/**
- * Pure, deterministic-friendly game logic for the 4x4 Eco-Farm & Companion Planting mechanics.
- */
 object GameLogic {
 
-    const val GRID_SIZE = 4
-    const val TOTAL_PLOTS = GRID_SIZE * GRID_SIZE
-    const val WATER_ACTION_COST = 15
-    const val WATER_ACTION_GAIN = 35
-    const val DAILY_WATER_REFILL = 45
+    const val FIELD_ROWS = 4
+    const val FIELD_COLS = 5
+    const val INITIAL_UNLOCKED_COUNT = 12
+    const val MAX_ANIMALS_PER_TYPE = 5
 
-    fun createInitialState(): FarmGameState {
-        val initialFertilities = listOf(
-            82, 85, 78, 80,
-            84, 90, 86, 79,
-            77, 88, 84, 81,
-            80, 83, 76, 85
-        )
-        val initialMoistures = listOf(
-            65, 70, 60, 68,
-            72, 75, 66, 62,
-            64, 70, 68, 60,
-            62, 66, 70, 65
-        )
-        val plots = (0 until TOTAL_PLOTS).map { idx ->
-            SoilPlot(
-                index = idx,
-                fertility = initialFertilities[idx],
-                moisture = initialMoistures[idx]
-            )
-        }
-        return FarmGameState(
-            day = 1,
-            coins = 120,
-            waterSupply = 100,
-            maxWaterSupply = 100,
-            selectedTool = FarmActionTool.PLANT,
-            selectedSeed = CropId.TOMATO,
-            plots = plots,
-            totalHarvested = 0,
-            weatherType = WeatherType.SUNNY,
-            lastDaySummary = null
-        )
-    }
+    fun xpRequiredForLevel(level: Int): Int = 35 + (level - 1) * 25
 
-    fun getAdjacentIndices(index: Int): List<Int> {
-        val row = index / GRID_SIZE
-        val col = index % GRID_SIZE
-        val neighbors = mutableListOf<Int>()
-        if (row > 0) neighbors.add((row - 1) * GRID_SIZE + col)
-        if (row < GRID_SIZE - 1) neighbors.add((row + 1) * GRID_SIZE + col)
-        if (col > 0) neighbors.add(row * GRID_SIZE + (col - 1))
-        if (col < GRID_SIZE - 1) neighbors.add(row * GRID_SIZE + (col + 1))
-        return neighbors
-    }
-
-    fun evaluatePlotSynergy(plot: SoilPlot, allPlots: List<SoilPlot>): NeighborSynergyStatus {
-        val neighborPlots = getAdjacentIndices(plot.index).mapNotNull { allPlots.getOrNull(it) }
-        val neighborCrops = neighborPlots.mapNotNull { it.plantedCropId?.let(CropsData::get) }
-
-        val protectingBasils = neighborCrops.count { it.protectsNeighborsFromPests }
-        val adjacentBeans = neighborCrops.count { it.restoresAdjacentFertilityOnHarvest > 0 }
-        val isPestProtected = protectingBasils > 0
-
-        val buffs = mutableListOf<String>()
-        val debuffs = mutableListOf<String>()
-
-        var yieldMultiplier = 1.0f
-        if (protectingBasils > 0) {
-            yieldMultiplier += 0.20f
-            buffs.add("حماية من الآفات وزيادة الإنتاج +٢٠٪ بفضل الريحان المجاور")
-        }
-
-        if (adjacentBeans > 0) {
-            buffs.add("جوار الفول سيجدد خصوبة هذه التربة (+١٥٪) عند حصاده")
-        }
-
-        val currentCrop = plot.plantedCropId?.let(CropsData::get)
-        if (currentCrop != null && currentCrop.id == CropId.BASIL && neighborCrops.isNotEmpty()) {
-            buffs.add("يحمي هذا الريحان جيرانه من الآفات ويعزز إنتاجهم +٢٠٪")
-        }
-
-        val soilMultiplier = when {
-            plot.fertility >= 85 -> 1.10f
-            plot.fertility >= 60 -> 1.0f
-            plot.fertility >= 35 -> 0.85f
-            else -> 0.65f
-        }
-        if (plot.fertility >= 85) {
-            buffs.add("تربة غنية جداً (+١٠٪ جودة المحصول)")
-        } else if (plot.fertility < 40) {
-            debuffs.add("خصوبة التربة منخفضة — ازرع الفول لتجديدها")
-        }
-
-        var pestRisk = PestRiskLevel.NONE
-        if (currentCrop != null && currentCrop.attractsPestsWithoutBasil) {
-            if (plot.hasPests && !isPestProtected) {
-                pestRisk = PestRiskLevel.INFESTED
-                debuffs.add("إصابة بالآفات! يقل الإنتاج ٤٠٪ — ازرع ريحاناً في حوض مجاور")
-            } else if (!isPestProtected) {
-                pestRisk = PestRiskLevel.WARNING
-                debuffs.add("تحذير آفات: الذرة مكشوفة وتحتاج ريحاناً في حوض مجاور")
-            } else {
-                buffs.add("الذرة محمية تماماً من الآفات بفضل الريحان")
-            }
-        }
-
-        if (currentCrop != null && plot.moisture < currentCrop.waterNeedPerDay) {
-            debuffs.add("رطوبة التربة منخفضة — يُنصح بالسقي قبل اليوم التالي")
-        }
-
-        val hasPositive = protectingBasils > 0 ||
-            adjacentBeans > 0 ||
-            (currentCrop?.id == CropId.BASIL && neighborCrops.isNotEmpty())
-
-        return NeighborSynergyStatus(
-            hasPositiveSynergy = hasPositive,
-            isPestProtected = isPestProtected,
-            yieldMultiplier = yieldMultiplier,
-            soilMultiplier = soilMultiplier,
-            pestRiskLevel = pestRisk,
-            activeBuffsArabic = buffs,
-            activeDebuffsArabic = debuffs
-        )
-    }
-
-    fun handlePlotTap(state: FarmGameState, plotIndex: Int): FarmActionOutcome {
-        val plot = state.plots.getOrNull(plotIndex)
-            ?: return FarmActionOutcome(state, "الحوض غير موجود", isWarning = true)
-
-        return when (state.selectedTool) {
-            FarmActionTool.PLANT -> plantSeed(state, plotIndex, state.selectedSeed)
-            FarmActionTool.WATER -> waterPlot(state, plotIndex)
-            FarmActionTool.HARVEST -> harvestPlot(state, plotIndex)
-            FarmActionTool.SOIL_INFO -> FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "",
-                openDetailPlotIndex = plotIndex
-            )
-        }
-    }
-
-    fun plantSeed(state: FarmGameState, plotIndex: Int, cropId: CropId): FarmActionOutcome {
-        val plot = state.plots[plotIndex]
-        if (plot.plantedCropId != null) {
-            // Tapping an occupied plot with Plant tool opens its info sheet so taps always feel helpful
-            return FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "هذا الحوض مزروع بالفعل",
-                isWarning = false,
-                openDetailPlotIndex = plotIndex
-            )
-        }
-        val crop = CropsData.get(cropId)
-        if (state.coins < crop.seedCost) {
-            return FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "لا تملك عملات كافية لزراعة ${crop.arabicName} (${crop.seedCost} عملة)",
-                isWarning = true
-            )
-        }
-
-        val updatedPlots = state.plots.toMutableList()
-        updatedPlots[plotIndex] = plot.copy(
-            plantedCropId = cropId,
-            growthProgress = 0,
-            hasPests = false
-        )
-
-        // If Basil is planted, immediately protect & clear pests on adjacent plots!
-        if (crop.protectsNeighborsFromPests) {
-            getAdjacentIndices(plotIndex).forEach { adjIdx ->
-                val adjPlot = updatedPlots[adjIdx]
-                if (adjPlot.hasPests) {
-                    updatedPlots[adjIdx] = adjPlot.copy(hasPests = false)
-                }
-            }
-        }
-
-        val newState = state.copy(
-            coins = state.coins - crop.seedCost,
-            plots = updatedPlots
-        )
-        return FarmActionOutcome(
-            newState = newState,
-            feedbackArabic = "تمت زراعة ${crop.arabicName} بنجاح!"
-        )
-    }
-
-    fun waterPlot(state: FarmGameState, plotIndex: Int): FarmActionOutcome {
-        val plot = state.plots[plotIndex]
-        if (state.waterSupply < WATER_ACTION_COST) {
-            return FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "مخزون المياه غير كافٍ! انتقل لليوم التالي لتجديد المياه",
-                isWarning = true
-            )
-        }
-        if (plot.moisture >= 100) {
-            return FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "التربة مشبعة بالرطوبة بالفعل (١٠٠٪)"
-            )
-        }
-
-        val updatedPlots = state.plots.toMutableList()
-        updatedPlots[plotIndex] = plot.copy(
-            moisture = (plot.moisture + WATER_ACTION_GAIN).coerceAtMost(100)
-        )
-        return FarmActionOutcome(
-            newState = state.copy(
-                waterSupply = (state.waterSupply - WATER_ACTION_COST).coerceAtLeast(0),
-                plots = updatedPlots
-            ),
-            feedbackArabic = "تم سقي الحوض (+${WATER_ACTION_GAIN}٪ رطوبة)"
-        )
-    }
-
-    fun harvestPlot(state: FarmGameState, plotIndex: Int): FarmActionOutcome {
-        val plot = state.plots[plotIndex]
-        val cropId = plot.plantedCropId
-            ?: return FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "هذا الحوض فارغ — ازرع بذرة أولاً",
-                isWarning = true
-            )
-
-        val crop = CropsData.get(cropId)
-        if (plot.growthProgress < crop.growthDays) {
-            return FarmActionOutcome(
-                newState = state,
-                feedbackArabic = "لم ينضج ${crop.arabicName} بعد (${plot.growthProgress}/${crop.growthDays} أيام)",
-                openDetailPlotIndex = plotIndex
-            )
-        }
-
-        val synergy = evaluatePlotSynergy(plot, state.plots)
-        val pestFactor = if (synergy.pestRiskLevel == PestRiskLevel.INFESTED) 0.60f else 1.0f
-        val earnedCoins = (crop.baseSellPrice * synergy.yieldMultiplier * synergy.soilMultiplier * pestFactor)
-            .roundToInt()
-            .coerceAtLeast(1)
-
-        val updatedPlots = state.plots.toMutableList()
-        val newOwnFertility = (plot.fertility + crop.soilFertilityDeltaOnHarvest).coerceIn(0, 100)
-        updatedPlots[plotIndex] = plot.copy(
-            fertility = newOwnFertility,
-            plantedCropId = null,
-            growthProgress = 0,
-            hasPests = false
-        )
-
-        // Beans restore +15% fertility to adjacent plots on harvest!
-        if (crop.restoresAdjacentFertilityOnHarvest > 0) {
-            getAdjacentIndices(plotIndex).forEach { adjIdx ->
-                val adjPlot = updatedPlots[adjIdx]
-                updatedPlots[adjIdx] = adjPlot.copy(
-                    fertility = (adjPlot.fertility + crop.restoresAdjacentFertilityOnHarvest)
-                        .coerceIn(0, 100)
+    fun createInitialState(nowMs: Long = System.currentTimeMillis()): FarmWorldState {
+        // 4 rows x 5 cols = 20 plots total; first 12 unlocked (rows 0..2, cols 0..3), 8 expandable
+        val plots = mutableListOf<SoilPlot>()
+        var idx = 0
+        for (r in 0 until FIELD_ROWS) {
+            for (c in 0 until FIELD_COLS) {
+                val isStarterUnlocked = r < 3 && c < 4
+                val unlockCost = 35 + (r * 10) + (c * 8)
+                plots.add(
+                    SoilPlot(
+                        id = idx++,
+                        row = r,
+                        col = c,
+                        isUnlocked = isStarterUnlocked,
+                        unlockCost = unlockCost
+                    )
                 )
             }
         }
 
-        val bonusNote = buildString {
-            append("تم حصاد ${crop.arabicName}: +$earnedCoins عملة")
-            if (crop.restoresAdjacentFertilityOnHarvest > 0) {
-                append(" • +${crop.restoresAdjacentFertilityOnHarvest}٪ خصوبة للجوار!")
-            } else if (synergy.yieldMultiplier > 1.0f) {
-                append(" (شامل مكافأة الريحان!)")
-            }
-        }
-
-        return FarmActionOutcome(
-            newState = state.copy(
-                coins = state.coins + earnedCoins,
-                plots = updatedPlots,
-                totalHarvested = state.totalHarvested + 1
+        // Start with 2 cute chickens and 1 cow so the farm already feels alive!
+        val starterAnimals = listOf(
+            FarmAnimal(
+                id = "chicken_1",
+                type = AnimalType.CHICKEN,
+                isFed = true,
+                elapsedProductionSec = 10,
+                posX = 0.30f,
+                posY = 0.42f,
+                facingRight = true
             ),
-            feedbackArabic = bonusNote
+            FarmAnimal(
+                id = "chicken_2",
+                type = AnimalType.CHICKEN,
+                isFed = false,
+                elapsedProductionSec = 0,
+                posX = 0.72f,
+                posY = 0.65f,
+                facingRight = false
+            ),
+            FarmAnimal(
+                id = "cow_1",
+                type = AnimalType.COW,
+                isFed = false,
+                elapsedProductionSec = 0,
+                posX = 0.45f,
+                posY = 0.52f,
+                facingRight = true
+            )
+        )
+
+        return FarmWorldState(
+            coins = 90,
+            xp = 0,
+            level = 1,
+            plots = plots,
+            animals = starterAnimals,
+            barn = BarnInventory(
+                crops = mapOf(CropId.WHEAT to 4, CropId.CORN to 2)
+            ),
+            isMuted = false,
+            expandMode = false,
+            totalHarvested = 0,
+            lastSavedEpochMs = nowMs
         )
     }
 
-    fun advanceDay(
-        state: FarmGameState,
-        random: Random = Random.Default
-    ): FarmGameState {
-        var cropsGrown = 0
-        var newlyReady = 0
-        var pestOutbreaks = 0
-        var dryWarnings = 0
+    fun isPlotReady(plot: SoilPlot): Boolean {
+        val cropId = plot.plantedCropId ?: return false
+        return plot.elapsedGrowthSec >= CropsData.crop(cropId).growthDurationSec
+    }
 
-        val currentPlots = state.plots
-        val nextPlots = currentPlots.map { plot ->
+    fun isAnimalReady(animal: FarmAnimal): Boolean {
+        if (!animal.isFed) return false
+        return animal.elapsedProductionSec >= CropsData.animal(animal.type).productionDurationSec
+    }
+
+    fun advanceTimers(
+        state: FarmWorldState,
+        deltaSeconds: Int,
+        wanderAnimals: Boolean = true,
+        random: Random = Random.Default
+    ): FarmWorldState {
+        if (deltaSeconds <= 0 && !wanderAnimals) return state
+
+        val nextPlots = state.plots.map { plot ->
             val cropId = plot.plantedCropId
             if (cropId == null) {
-                // Resting soil slowly recovers a tiny bit of fertility and loses mild evaporation
-                plot.copy(
-                    moisture = (plot.moisture - 5).coerceAtLeast(15),
-                    fertility = if (plot.fertility < 80) (plot.fertility + 2).coerceAtMost(80) else plot.fertility,
-                    hasPests = false
-                )
+                plot
             } else {
-                val crop = CropsData.get(cropId)
-                val adjacentBasils = getAdjacentIndices(plot.index)
-                    .mapNotNull { currentPlots.getOrNull(it)?.plantedCropId }
-                    .count { it == CropId.BASIL }
-                val isProtectedByBasil = adjacentBasils > 0
-
-                val hasEnoughMoisture = plot.moisture >= (crop.waterNeedPerDay / 2).coerceAtLeast(8)
-                val newMoisture = (plot.moisture - crop.waterNeedPerDay).coerceAtLeast(0)
-
-                val wasReady = plot.growthProgress >= crop.growthDays
-                val newGrowth = if (hasEnoughMoisture && !wasReady) {
-                    cropsGrown++
-                    (plot.growthProgress + 1).coerceAtMost(crop.growthDays)
-                } else {
-                    if (!hasEnoughMoisture && !wasReady) {
-                        dryWarnings++
-                    }
-                    plot.growthProgress
-                }
-                if (!wasReady && newGrowth >= crop.growthDays) {
-                    newlyReady++
-                }
-
-                val newHasPests = when {
-                    isProtectedByBasil -> false
-                    crop.attractsPestsWithoutBasil && !plot.hasPests -> {
-                        val infested = random.nextFloat() < 0.55f
-                        if (infested) pestOutbreaks++
-                        infested
-                    }
-                    else -> plot.hasPests
-                }
-
-                plot.copy(
-                    moisture = newMoisture,
-                    growthProgress = newGrowth,
-                    hasPests = newHasPests
-                )
+                val maxSec = CropsData.crop(cropId).growthDurationSec
+                if (plot.elapsedGrowthSec >= maxSec) plot
+                else plot.copy(elapsedGrowthSec = (plot.elapsedGrowthSec + deltaSeconds).coerceAtMost(maxSec))
             }
         }
 
-        val previousWater = state.waterSupply
-        val refilledWater = (previousWater + DAILY_WATER_REFILL).coerceAtMost(state.maxWaterSupply)
-        val actualGain = refilledWater - previousWater
+        val nextAnimals = state.animals.map { animal ->
+            val def = CropsData.animal(animal.type)
+            val nextSec = if (animal.isFed && animal.elapsedProductionSec < def.productionDurationSec) {
+                (animal.elapsedProductionSec + deltaSeconds).coerceAtMost(def.productionDurationSec)
+            } else {
+                animal.elapsedProductionSec
+            }
 
-        return state.copy(
-            day = state.day + 1,
-            waterSupply = refilledWater,
-            plots = nextPlots,
-            lastDaySummary = DaySummary(
-                dayNumber = state.day + 1,
-                cropsGrownCount = cropsGrown,
-                newlyReadyCount = newlyReady,
-                pestOutbreakCount = pestOutbreaks,
-                dryWarningCount = dryWarnings,
-                waterRefilled = actualGain
+            if (wanderAnimals && random.nextFloat() < 0.35f) {
+                val dx = (random.nextFloat() - 0.5f) * 0.14f
+                val dy = (random.nextFloat() - 0.5f) * 0.12f
+                val nx = (animal.posX + dx).coerceIn(0.14f, 0.86f)
+                val ny = (animal.posY + dy).coerceIn(0.22f, 0.84f)
+                val facing = if (dx > 0.01f) true else if (dx < -0.01f) false else animal.facingRight
+                animal.copy(
+                    elapsedProductionSec = nextSec,
+                    posX = nx,
+                    posY = ny,
+                    facingRight = facing
+                )
+            } else {
+                animal.copy(elapsedProductionSec = nextSec)
+            }
+        }
+
+        return state.copy(plots = nextPlots, animals = nextAnimals)
+    }
+
+    fun plantCrop(state: FarmWorldState, plotId: Int, cropId: CropId): WorldActionOutcome {
+        val plot = state.plots.find { it.id == plotId }
+            ?: return WorldActionOutcome(state, "الحوض غير موجود", isWarning = true)
+        if (!plot.isUnlocked) {
+            return WorldActionOutcome(state, "هذه الأرض مغلقة — افتحها بالعملات أولاً", isWarning = true)
+        }
+        if (plot.plantedCropId != null) {
+            return WorldActionOutcome(state, "هذا الحوض مزروع بالفعل")
+        }
+        val crop = CropsData.crop(cropId)
+        if (state.coins < crop.seedCost) {
+            return WorldActionOutcome(
+                state,
+                "تحتاج ${crop.seedCost} عملة لزراعة ${crop.arabicName}",
+                isWarning = true
             )
+        }
+        val nextPlots = state.plots.map {
+            if (it.id == plotId) it.copy(plantedCropId = cropId, elapsedGrowthSec = 0) else it
+        }
+        return WorldActionOutcome(
+            newState = state.copy(coins = state.coins - crop.seedCost, plots = nextPlots),
+            feedbackArabic = "تمت زراعة ${crop.arabicName}!",
+            floatingText = crop.arabicName,
+            floatingPlotId = plotId
         )
+    }
+
+    fun harvestPlot(state: FarmWorldState, plotId: Int): WorldActionOutcome {
+        val plot = state.plots.find { it.id == plotId }
+            ?: return WorldActionOutcome(state, "الحوض غير موجود", isWarning = true)
+        val cropId = plot.plantedCropId
+            ?: return WorldActionOutcome(state, "", openSeedPickerPlotId = plotId)
+        val crop = CropsData.crop(cropId)
+        if (plot.elapsedGrowthSec < crop.growthDurationSec) {
+            val remaining = crop.growthDurationSec - plot.elapsedGrowthSec
+            return WorldActionOutcome(
+                state,
+                "${crop.arabicName} ينمو... متبقي $remaining ثانية"
+            )
+        }
+
+        val currentCrops = state.barn.crops.toMutableMap()
+        currentCrops[cropId] = (currentCrops[cropId] ?: 0) + 1
+        val nextPlots = state.plots.map {
+            if (it.id == plotId) it.copy(plantedCropId = null, elapsedGrowthSec = 0) else it
+        }
+        // Small immediate coin tip + Barn item + XP
+        val tipCoins = 2
+        val withXp = addXp(
+            state.copy(
+                coins = state.coins + tipCoins,
+                plots = nextPlots,
+                barn = state.barn.copy(crops = currentCrops),
+                totalHarvested = state.totalHarvested + 1
+            ),
+            crop.xpReward
+        )
+        return WorldActionOutcome(
+            newState = withXp,
+            feedbackArabic = "+١ ${crop.arabicName} إلى المخزن!",
+            floatingText = "+١ ${crop.arabicName} • +$tipCoins",
+            floatingPlotId = plotId
+        )
+    }
+
+    fun unlockPlot(state: FarmWorldState, plotId: Int): WorldActionOutcome {
+        val plot = state.plots.find { it.id == plotId }
+            ?: return WorldActionOutcome(state, "الحوض غير موجود", isWarning = true)
+        if (plot.isUnlocked) {
+            return WorldActionOutcome(state, "هذه الأرض مفتوحة بالفعل")
+        }
+        if (state.coins < plot.unlockCost) {
+            return WorldActionOutcome(
+                state,
+                "تحتاج ${plot.unlockCost} عملة لتوسيع هذه القطعة",
+                isWarning = true
+            )
+        }
+        val nextPlots = state.plots.map {
+            if (it.id == plotId) it.copy(isUnlocked = true) else it
+        }
+        val withXp = addXp(
+            state.copy(coins = state.coins - plot.unlockCost, plots = nextPlots),
+            12
+        )
+        return WorldActionOutcome(
+            newState = withXp,
+            feedbackArabic = "تم توسيع المزرعة! قطعة تربة جديدة جاهزة",
+            floatingText = "أرض جديدة!",
+            floatingPlotId = plotId
+        )
+    }
+
+    fun buyAnimal(state: FarmWorldState, type: AnimalType): WorldActionOutcome {
+        val def = CropsData.animal(type)
+        val currentCount = state.animals.count { it.type == type }
+        if (currentCount >= MAX_ANIMALS_PER_TYPE) {
+            return WorldActionOutcome(
+                state,
+                "وصلت للحد الأقصى من ${def.arabicName} ($MAX_ANIMALS_PER_TYPE)",
+                isWarning = true
+            )
+        }
+        if (state.coins < def.costCoins) {
+            return WorldActionOutcome(
+                state,
+                "تحتاج ${def.costCoins} عملة لشراء ${def.arabicName}",
+                isWarning = true
+            )
+        }
+        val newAnimal = FarmAnimal(
+            id = "${type.name.lowercase()}_${System.nanoTime()}",
+            type = type,
+            isFed = false,
+            elapsedProductionSec = 0,
+            posX = 0.25f + (currentCount * 0.14f).coerceAtMost(0.55f),
+            posY = 0.35f + ((currentCount % 2) * 0.28f),
+            facingRight = currentCount % 2 == 0
+        )
+        val withXp = addXp(
+            state.copy(
+                coins = state.coins - def.costCoins,
+                animals = state.animals + newAnimal
+            ),
+            15
+        )
+        return WorldActionOutcome(
+            newState = withXp,
+            feedbackArabic = "انضمت ${def.arabicName} جديدة إلى الحظيرة!",
+            floatingText = "+${def.arabicName}",
+            floatingAnimalId = newAnimal.id
+        )
+    }
+
+    fun interactWithAnimal(state: FarmWorldState, animalId: String): WorldActionOutcome {
+        val animal = state.animals.find { it.id == animalId }
+            ?: return WorldActionOutcome(state)
+        val def = CropsData.animal(animal.type)
+
+        // 1. Ready to collect!
+        if (isAnimalReady(animal)) {
+            val nextProducts = state.barn.products.toMutableMap()
+            nextProducts[def.productId] = (nextProducts[def.productId] ?: 0) + 1
+            val nextAnimals = state.animals.map {
+                if (it.id == animalId) it.copy(isFed = false, elapsedProductionSec = 0) else it
+            }
+            val withXp = addXp(
+                state.copy(
+                    animals = nextAnimals,
+                    barn = state.barn.copy(products = nextProducts)
+                ),
+                def.xpReward
+            )
+            return WorldActionOutcome(
+                newState = withXp,
+                feedbackArabic = "تم جمع +١ ${def.productArabicName} إلى المخزن!",
+                floatingText = "+١ ${def.productArabicName}",
+                floatingAnimalId = animalId
+            )
+        }
+
+        // 2. Currently producing
+        if (animal.isFed) {
+            val left = (def.productionDurationSec - animal.elapsedProductionSec).coerceAtLeast(1)
+            return WorldActionOutcome(
+                state,
+                "${def.arabicName} تنتج ${def.productArabicName}... متبقي $left ثانية"
+            )
+        }
+
+        // 3. Hungry -> try to feed from Barn
+        val feedCrop = CropsData.crop(def.feedCropId)
+        val available = state.barn.cropCount(def.feedCropId)
+        if (available <= 0) {
+            return WorldActionOutcome(
+                state,
+                "تحتاج ١ ${feedCrop.arabicName} من المخزن لإطعام ${def.arabicName}!",
+                isWarning = true
+            )
+        }
+
+        val nextCrops = state.barn.crops.toMutableMap()
+        if (available <= 1) nextCrops.remove(def.feedCropId) else nextCrops[def.feedCropId] = available - 1
+
+        val nextAnimals = state.animals.map {
+            if (it.id == animalId) it.copy(isFed = true, elapsedProductionSec = 0) else it
+        }
+        return WorldActionOutcome(
+            newState = state.copy(
+                animals = nextAnimals,
+                barn = state.barn.copy(crops = nextCrops)
+            ),
+            feedbackArabic = "تم إطعام ${def.arabicName} بـ${feedCrop.arabicName}!",
+            floatingText = "تم الإطعام",
+            floatingAnimalId = animalId
+        )
+    }
+
+    fun sellCropFromBarn(state: FarmWorldState, cropId: CropId, sellAll: Boolean): WorldActionOutcome {
+        val count = state.barn.cropCount(cropId)
+        if (count <= 0) return WorldActionOutcome(state, "لا يوجد مخزون للبيع", isWarning = true)
+
+        val qty = if (sellAll) count else 1
+        val crop = CropsData.crop(cropId)
+        val earned = qty * crop.sellPrice
+        val nextCrops = state.barn.crops.toMutableMap()
+        val remaining = count - qty
+        if (remaining <= 0) nextCrops.remove(cropId) else nextCrops[cropId] = remaining
+
+        return WorldActionOutcome(
+            newState = state.copy(
+                coins = state.coins + earned,
+                barn = state.barn.copy(crops = nextCrops)
+            ),
+            feedbackArabic = "تم بيع $qty ${crop.arabicName} مقابل +$earned عملة!"
+        )
+    }
+
+    fun sellProductFromBarn(state: FarmWorldState, productId: ProductId, sellAll: Boolean): WorldActionOutcome {
+        val count = state.barn.productCount(productId)
+        if (count <= 0) return WorldActionOutcome(state, "لا يوجد مخزون للبيع", isWarning = true)
+
+        val qty = if (sellAll) count else 1
+        val def = CropsData.productInfo(productId)
+        val earned = qty * def.productSellPrice
+        val nextProducts = state.barn.products.toMutableMap()
+        val remaining = count - qty
+        if (remaining <= 0) nextProducts.remove(productId) else nextProducts[productId] = remaining
+
+        return WorldActionOutcome(
+            newState = state.copy(
+                coins = state.coins + earned,
+                barn = state.barn.copy(products = nextProducts)
+            ),
+            feedbackArabic = "تم بيع $qty ${def.productArabicName} مقابل +$earned عملة!"
+        )
+    }
+
+    private fun addXp(state: FarmWorldState, gainedXp: Int): FarmWorldState {
+        var totalXp = state.xp + gainedXp
+        var level = state.level
+        while (totalXp >= xpRequiredForLevel(level)) {
+            totalXp -= xpRequiredForLevel(level)
+            level++
+        }
+        return state.copy(xp = totalXp, level = level)
     }
 }

@@ -1,9 +1,10 @@
 package com.example
 
+import com.example.game.AnimalType
 import com.example.game.CropId
 import com.example.game.CropsData
 import com.example.game.GameLogic
-import com.example.game.PestRiskLevel
+import com.example.game.ProductId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,60 +14,63 @@ import kotlin.random.Random
 class GameLogicTest {
 
     @Test
-    fun basilProtectsAdjacentCornAndBoostsYield() {
-        var state = GameLogic.createInitialState()
-        // Plant Corn at plot 5 (row 1, col 1)
-        state = GameLogic.plantSeed(state, 5, CropId.CORN).newState
-        val withoutBasil = GameLogic.evaluatePlotSynergy(state.plots[5], state.plots)
-        assertFalse(withoutBasil.isPestProtected)
-        assertEquals(PestRiskLevel.WARNING, withoutBasil.pestRiskLevel)
-
-        // Plant Basil at plot 6 (row 1, col 2 — adjacent right)
-        state = GameLogic.plantSeed(state, 6, CropId.BASIL).newState
-        val withBasil = GameLogic.evaluatePlotSynergy(state.plots[5], state.plots)
-        assertTrue(withBasil.isPestProtected)
-        assertTrue(withBasil.hasPositiveSynergy)
-        assertEquals(PestRiskLevel.NONE, withBasil.pestRiskLevel)
-        assertEquals(1.20f, withBasil.yieldMultiplier, 0.001f)
+    fun starterFarmHas12UnlockedPlotsAndExpandablePlots() {
+        val state = GameLogic.createInitialState(0L)
+        assertEquals(12, state.plots.count { it.isUnlocked })
+        assertEquals(8, state.plots.count { !it.isUnlocked })
     }
 
     @Test
-    fun beansRestoreFertilityToSelfAndAdjacentPlotsOnHarvest() {
-        var state = GameLogic.createInitialState()
-        // Lower fertility on plot 0 and plot 1 to test restoration
-        val loweredPlots = state.plots.toMutableList()
-        loweredPlots[0] = loweredPlots[0].copy(fertility = 50, moisture = 90)
-        loweredPlots[1] = loweredPlots[1].copy(fertility = 50, moisture = 90)
-        loweredPlots[4] = loweredPlots[4].copy(fertility = 50, moisture = 90)
-        state = state.copy(plots = loweredPlots)
+    fun plantingAndRealTimeHarvestAddsCropToBarnAndXp() {
+        var state = GameLogic.createInitialState(0L)
+        val initialWheat = state.barn.cropCount(CropId.WHEAT)
+        state = GameLogic.plantCrop(state, 0, CropId.WHEAT).newState
+        assertFalse(GameLogic.isPlotReady(state.plots[0]))
 
-        state = GameLogic.plantSeed(state, 0, CropId.BEANS).newState
-        state = GameLogic.plantSeed(state, 1, CropId.TOMATO).newState
-        val beansGrowthDays = CropsData.get(CropId.BEANS).growthDays
-        repeat(beansGrowthDays) {
-            state = GameLogic.advanceDay(state, Random(42))
-        }
+        val duration = CropsData.crop(CropId.WHEAT).growthDurationSec
+        state = GameLogic.advanceTimers(state, duration, wanderAnimals = false, random = Random(1))
+        assertTrue(GameLogic.isPlotReady(state.plots[0]))
 
-        val harvestOutcome = GameLogic.harvestPlot(state, 0)
-        val after = harvestOutcome.newState
-
-        assertEquals(65, after.plots[0].fertility)
-        assertEquals(65, after.plots[1].fertility)
-        assertEquals(71, after.plots[4].fertility) // 50 + 6 (3 resting days) + 15 (Beans bonus)
+        val harvested = GameLogic.harvestPlot(state, 0).newState
+        assertEquals(initialWheat + 1, harvested.barn.cropCount(CropId.WHEAT))
+        assertEquals(1, harvested.totalHarvested)
+        assertTrue(harvested.xp > 0)
     }
 
     @Test
-    fun tomatoLowersFertilitySlightlyOnHarvest() {
-        var state = GameLogic.createInitialState()
-        val initialPlots = state.plots.toMutableList()
-        initialPlots[0] = initialPlots[0].copy(fertility = 80, moisture = 90)
-        state = state.copy(plots = initialPlots)
+    fun feedingAndCollectingFromCowProducesMilkAndSellsForCoins() {
+        var state = GameLogic.createInitialState(0L)
+        val cow = state.animals.first { it.type == AnimalType.COW }
+        val cornBefore = state.barn.cropCount(CropId.CORN)
+        assertTrue(cornBefore >= 1)
 
-        state = GameLogic.plantSeed(state, 0, CropId.TOMATO).newState
-        repeat(CropsData.get(CropId.TOMATO).growthDays) {
-            state = GameLogic.advanceDay(state, Random(1))
-        }
-        val after = GameLogic.harvestPlot(state, 0).newState
-        assertEquals(70, after.plots[0].fertility)
+        // Feed cow with Corn
+        state = GameLogic.interactWithAnimal(state, cow.id).newState
+        assertEquals(cornBefore - 1, state.barn.cropCount(CropId.CORN))
+        assertTrue(state.animals.first { it.id == cow.id }.isFed)
+
+        // Advance time until milk is ready
+        val milkSec = CropsData.animal(AnimalType.COW).productionDurationSec
+        state = GameLogic.advanceTimers(state, milkSec, wanderAnimals = false, random = Random(2))
+        assertTrue(GameLogic.isAnimalReady(state.animals.first { it.id == cow.id }))
+
+        // Collect milk
+        state = GameLogic.interactWithAnimal(state, cow.id).newState
+        assertEquals(1, state.barn.productCount(ProductId.MILK))
+
+        // Sell milk from Barn
+        val coinsBeforeSell = state.coins
+        state = GameLogic.sellProductFromBarn(state, ProductId.MILK, sellAll = true).newState
+        assertEquals(0, state.barn.productCount(ProductId.MILK))
+        assertEquals(coinsBeforeSell + CropsData.animal(AnimalType.COW).productSellPrice, state.coins)
+    }
+
+    @Test
+    fun unlockingLockedPlotExpandsFarm() {
+        val state = GameLogic.createInitialState(0L).copy(coins = 200)
+        val lockedPlot = state.plots.first { !it.isUnlocked }
+        val after = GameLogic.unlockPlot(state, lockedPlot.id).newState
+        assertTrue(after.plots.first { it.id == lockedPlot.id }.isUnlocked)
+        assertEquals(200 - lockedPlot.unlockCost, after.coins)
     }
 }

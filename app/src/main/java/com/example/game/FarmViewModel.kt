@@ -9,67 +9,211 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+data class WorldFloatingPopup(
+    val id: Long,
+    val text: String,
+    val plotId: Int? = null,
+    val animalId: String? = null
+)
 
 data class FarmUiState(
     val isLoaded: Boolean = false,
-    val gameState: FarmGameState = GameLogic.createInitialState(),
-    val inspectedPlotIndex: Int? = null,
-    val showSettingsModal: Boolean = false,
+    val world: FarmWorldState = GameLogic.createInitialState(),
+    val activeTab: BottomTab = BottomTab.NONE,
+    val seedPickerPlotId: Int? = null,
     val feedbackMessage: String? = null,
-    val feedbackIsWarning: Boolean = false
+    val feedbackIsWarning: Boolean = false,
+    val floatingPopups: List<WorldFloatingPopup> = emptyList()
 )
 
 class FarmViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = FarmRepository(application.applicationContext)
+    private val soundPlayer = FarmSoundPlayer()
 
     private val _uiState = MutableStateFlow(FarmUiState())
     val uiState: StateFlow<FarmUiState> = _uiState.asStateFlow()
 
     private var toastJob: Job? = null
+    private var popupSeq = 0L
 
     init {
         viewModelScope.launch {
-            val saved = repository.loadGameState()
-            _uiState.update {
-                it.copy(
-                    isLoaded = true,
-                    gameState = saved
+            val saved = repository.loadWorldState()
+            _uiState.update { it.copy(isLoaded = true, world = saved) }
+            startRealTimeLoop()
+        }
+    }
+
+    private fun startRealTimeLoop() {
+        viewModelScope.launch {
+            var tickCount = 0
+            while (isActive) {
+                delay(1000L)
+                tickCount++
+                var updatedState: FarmWorldState? = null
+                _uiState.update { current ->
+                    val ticked = GameLogic.advanceTimers(
+                        state = current.world,
+                        deltaSeconds = 1,
+                        wanderAnimals = true
+                    )
+                    updatedState = ticked
+                    current.copy(world = ticked)
+                }
+                if (tickCount % 5 == 0) {
+                    updatedState?.let { repository.saveWorldState(it) }
+                }
+            }
+        }
+    }
+
+    fun selectBottomTab(tab: BottomTab) {
+        soundPlayer.playPlantPop(_uiState.value.world.isMuted)
+        if (tab == BottomTab.EXPAND) {
+            _uiState.update { current ->
+                val nextExpand = !current.world.expandMode
+                val nextTab = if (nextExpand) BottomTab.EXPAND else BottomTab.NONE
+                current.copy(
+                    world = current.world.copy(expandMode = nextExpand),
+                    activeTab = nextTab
+                )
+            }
+            if (_uiState.value.world.expandMode) {
+                showFeedback("اضغط على أي قطعة أرض مقفلة على الخريطة لفتحها!", isWarning = false)
+            }
+        } else {
+            _uiState.update { current ->
+                val toggleOff = current.activeTab == tab
+                current.copy(
+                    world = current.world.copy(expandMode = false),
+                    activeTab = if (toggleOff) BottomTab.NONE else tab
                 )
             }
         }
     }
 
-    fun selectTool(tool: FarmActionTool) {
-        _uiState.update { current ->
-            val updated = current.gameState.copy(selectedTool = tool)
-            persist(updated)
-            current.copy(gameState = updated)
-        }
-    }
-
-    fun selectSeed(cropId: CropId) {
-        _uiState.update { current ->
-            val updated = current.gameState.copy(
-                selectedTool = FarmActionTool.PLANT,
-                selectedSeed = cropId
-            )
-            persist(updated)
-            current.copy(gameState = updated)
-        }
-    }
-
-    fun onPlotTapped(plotIndex: Int) {
-        val current = _uiState.value.gameState
-        val outcome = GameLogic.handlePlotTap(current, plotIndex)
-        if (outcome.newState != current) {
-            persist(outcome.newState)
-        }
+    fun dismissModal() {
         _uiState.update {
             it.copy(
-                gameState = outcome.newState,
-                inspectedPlotIndex = outcome.openDetailPlotIndex ?: it.inspectedPlotIndex
+                activeTab = if (it.world.expandMode) BottomTab.EXPAND else BottomTab.NONE,
+                seedPickerPlotId = null
+            )
+        }
+    }
+
+    fun onPlotTapped(plotId: Int) {
+        val current = _uiState.value.world
+        val plot = current.plots.find { it.id == plotId } ?: return
+
+        if (!plot.isUnlocked) {
+            val outcome = GameLogic.unlockPlot(current, plotId)
+            applyOutcome(current, outcome)
+            return
+        }
+
+        if (plot.plantedCropId == null) {
+            soundPlayer.playPlantPop(current.isMuted)
+            _uiState.update { it.copy(seedPickerPlotId = plotId) }
+            return
+        }
+
+        val outcome = GameLogic.harvestPlot(current, plotId)
+        applyOutcome(current, outcome)
+    }
+
+    fun plantInSelectedPlot(cropId: CropId) {
+        val plotId = _uiState.value.seedPickerPlotId ?: return
+        val current = _uiState.value.world
+        val outcome = GameLogic.plantCrop(current, plotId, cropId)
+        applyOutcome(current, outcome)
+        if (!outcome.isWarning) {
+            _uiState.update { it.copy(seedPickerPlotId = null) }
+        }
+    }
+
+    fun onAnimalTapped(animalId: String) {
+        val current = _uiState.value.world
+        val outcome = GameLogic.interactWithAnimal(current, animalId)
+        applyOutcome(current, outcome)
+    }
+
+    fun buyAnimal(type: AnimalType) {
+        val current = _uiState.value.world
+        val outcome = GameLogic.buyAnimal(current, type)
+        applyOutcome(current, outcome)
+    }
+
+    fun sellCrop(cropId: CropId, sellAll: Boolean) {
+        val current = _uiState.value.world
+        val outcome = GameLogic.sellCropFromBarn(current, cropId, sellAll)
+        applyOutcome(current, outcome, isSell = true)
+    }
+
+    fun sellProduct(productId: ProductId, sellAll: Boolean) {
+        val current = _uiState.value.world
+        val outcome = GameLogic.sellProductFromBarn(current, productId, sellAll)
+        applyOutcome(current, outcome, isSell = true)
+    }
+
+    fun toggleMute() {
+        _uiState.update { current ->
+            val nextMuted = !current.world.isMuted
+            val nextWorld = current.world.copy(isMuted = nextMuted)
+            persist(nextWorld)
+            if (!nextMuted) soundPlayer.playPlantPop(false)
+            current.copy(world = nextWorld)
+        }
+    }
+
+    fun resetFarm() {
+        viewModelScope.launch {
+            val wasMuted = _uiState.value.world.isMuted
+            val fresh = repository.resetWorldState().copy(isMuted = wasMuted)
+            repository.saveWorldState(fresh)
+            _uiState.update {
+                it.copy(
+                    world = fresh,
+                    activeTab = BottomTab.NONE,
+                    seedPickerPlotId = null
+                )
+            }
+            showFeedback("تمت إعادة بدء المزرعة بنجاح!", isWarning = false)
+        }
+    }
+
+    private fun applyOutcome(
+        previous: FarmWorldState,
+        outcome: WorldActionOutcome,
+        isSell: Boolean = false
+    ) {
+        val muted = previous.isMuted
+        if (outcome.newState != previous) {
+            persist(outcome.newState)
+        }
+
+        when {
+            isSell && outcome.newState.coins > previous.coins -> soundPlayer.playCoinSell(muted)
+            outcome.floatingAnimalId != null -> soundPlayer.playAnimalCollect(muted)
+            outcome.newState.totalHarvested > previous.totalHarvested -> soundPlayer.playHarvestChime(muted)
+            else -> soundPlayer.playPlantPop(muted)
+        }
+
+        _uiState.update {
+            it.copy(
+                world = outcome.newState,
+                seedPickerPlotId = outcome.openSeedPickerPlotId ?: it.seedPickerPlotId
+            )
+        }
+
+        if (outcome.floatingText != null) {
+            spawnFloatingPopup(
+                text = outcome.floatingText,
+                plotId = outcome.floatingPlotId,
+                animalId = outcome.floatingAnimalId
             )
         }
         if (outcome.feedbackArabic.isNotBlank()) {
@@ -77,111 +221,29 @@ class FarmViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun inspectPlot(plotIndex: Int) {
-        _uiState.update { it.copy(inspectedPlotIndex = plotIndex) }
-    }
-
-    fun dismissPlotInspection() {
-        _uiState.update { it.copy(inspectedPlotIndex = null) }
-    }
-
-    fun waterInspectedPlot() {
-        val idx = _uiState.value.inspectedPlotIndex ?: return
-        val outcome = GameLogic.waterPlot(_uiState.value.gameState, idx)
-        if (outcome.newState != _uiState.value.gameState) {
-            persist(outcome.newState)
-        }
-        _uiState.update { it.copy(gameState = outcome.newState) }
-        showFeedback(outcome.feedbackArabic, outcome.isWarning)
-    }
-
-    fun harvestInspectedPlot() {
-        val idx = _uiState.value.inspectedPlotIndex ?: return
-        val outcome = GameLogic.harvestPlot(_uiState.value.gameState, idx)
-        if (outcome.newState != _uiState.value.gameState) {
-            persist(outcome.newState)
-        }
-        val harvestedSuccessfully = outcome.newState.totalHarvested > _uiState.value.gameState.totalHarvested
-        _uiState.update {
-            it.copy(
-                gameState = outcome.newState,
-                inspectedPlotIndex = if (harvestedSuccessfully) null else idx
-            )
-        }
-        showFeedback(outcome.feedbackArabic, outcome.isWarning)
-    }
-
-    fun plantInInspectedPlot(cropId: CropId) {
-        val idx = _uiState.value.inspectedPlotIndex ?: return
-        val outcome = GameLogic.plantSeed(_uiState.value.gameState, idx, cropId)
-        if (outcome.newState != _uiState.value.gameState) {
-            persist(outcome.newState)
-        }
-        _uiState.update {
-            it.copy(
-                gameState = outcome.newState,
-                inspectedPlotIndex = if (outcome.isWarning) idx else null
-            )
-        }
-        showFeedback(outcome.feedbackArabic, outcome.isWarning)
-    }
-
-    fun advanceDay() {
-        val nextState = GameLogic.advanceDay(_uiState.value.gameState)
-        persist(nextState)
-        _uiState.update { it.copy(gameState = nextState) }
-
-        val summary = nextState.lastDaySummary
-        if (summary != null) {
-            val parts = mutableListOf<String>()
-            parts.add("بدأ اليوم ${summary.dayNumber}")
-            if (summary.cropsGrownCount > 0) parts.add("نما ${summary.cropsGrownCount}")
-            if (summary.newlyReadyCount > 0) parts.add("جاهز للحصاد: ${summary.newlyReadyCount}")
-            if (summary.pestOutbreakCount > 0) parts.add("تنبيه آفات: ${summary.pestOutbreakCount}")
-            if (summary.dryWarningCount > 0) parts.add("تربة جافة: ${summary.dryWarningCount}")
-            if (summary.waterRefilled > 0) parts.add("+${summary.waterRefilled} ماء")
-            showFeedback(parts.joinToString(" • "), isWarning = summary.pestOutbreakCount > 0 || summary.dryWarningCount > 0)
-        }
-    }
-
-    fun openSettings() {
-        _uiState.update { it.copy(showSettingsModal = true) }
-    }
-
-    fun dismissSettings() {
-        _uiState.update { it.copy(showSettingsModal = false) }
-    }
-
-    fun resetFarm() {
+    private fun spawnFloatingPopup(text: String, plotId: Int?, animalId: String?) {
+        val id = ++popupSeq
+        val popup = WorldFloatingPopup(id = id, text = text, plotId = plotId, animalId = animalId)
+        _uiState.update { it.copy(floatingPopups = it.floatingPopups + popup) }
         viewModelScope.launch {
-            val fresh = repository.resetGameState()
-            _uiState.update {
-                it.copy(
-                    gameState = fresh,
-                    inspectedPlotIndex = null,
-                    showSettingsModal = false
-                )
+            delay(1100L)
+            _uiState.update { state ->
+                state.copy(floatingPopups = state.floatingPopups.filterNot { it.id == id })
             }
-            showFeedback("تمت إعادة تعيين المزرعة بنجاح!", isWarning = false)
         }
     }
 
-    private fun persist(state: FarmGameState) {
+    private fun persist(state: FarmWorldState) {
         viewModelScope.launch {
-            repository.saveGameState(state)
+            repository.saveWorldState(state)
         }
     }
 
     private fun showFeedback(message: String, isWarning: Boolean) {
         toastJob?.cancel()
-        _uiState.update {
-            it.copy(
-                feedbackMessage = message,
-                feedbackIsWarning = isWarning
-            )
-        }
+        _uiState.update { it.copy(feedbackMessage = message, feedbackIsWarning = isWarning) }
         toastJob = viewModelScope.launch {
-            delay(3000)
+            delay(2500L)
             _uiState.update { it.copy(feedbackMessage = null) }
         }
     }
